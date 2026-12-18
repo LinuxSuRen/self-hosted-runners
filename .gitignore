@@ -1,0 +1,22 @@
+# 本地配置与数据
+config.yaml
+.env
+.dev/
+data/
+
+# Go
+bin/
+server/server
+*.db
+*.db-journal
+
+# Node / Vite
+web/node_modules/
+web/dist/
+web/.vite/
+
+# 编辑器
+.idea/
+.vscode/
+*.swp
+.DS_Store

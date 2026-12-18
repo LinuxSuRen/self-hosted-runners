@@ -1,0 +1,171 @@
+/* Runner Deck 设计令牌：颜色 / 间距 / 圆角 / 字体 / 阴影。
+   组件只消费变量，不硬编码色值与尺寸；同一界面圆角、阴影、间距均不超过三档。 */
+:root {
+  /* 分层背景：base < elevated < panel */
+  --color-bg-base: #f1f4f8;
+  --color-bg-elevated: #f8fafc;
+  --color-bg-panel: #ffffff;
+  --color-bg-sunken: #e9eef5;
+  --color-border-subtle: #e3e9f2;
+  --color-border: #d3dbe7;
+  --color-border-strong: #b9c4d4;
+
+  /* 文字 */
+  --color-text-primary: #1b2432;
+  --color-text-secondary: #55627a;
+  --color-text-dim: #7b879c;
+  --color-text-inverse: #ffffff;
+
+  /* 品牌与语义色 */
+  --color-accent: #2f6fed;
+  --color-accent-strong: #1f57c3;
+  --color-accent-soft: #e9f0fd;
+  --color-success: #17855c;
+  --color-success-soft: #e7f6ef;
+  --color-warning: #a86f10;
+  --color-warning-soft: #fbf2e2;
+  --color-danger: #c2433b;
+  --color-danger-soft: #fbeceb;
+  --color-info: #5b6b85;
+  --color-info-soft: #eef1f6;
+  --color-brand-bg: #1b2432;
+
+  /* 间距（4px 基准） */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+
+  /* 圆角与阴影（各三档） */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --shadow-panel: 0 1px 2px rgba(27, 36, 50, 0.05), 0 16px 36px -30px rgba(27, 36, 50, 0.45);
+  --shadow-pop: 0 8px 28px -12px rgba(27, 36, 50, 0.24);
+  --shadow-inset: inset 0 1px 0 rgba(255, 255, 255, 0.6);
+
+  /* 字体：中文优先，数字等宽 */
+  --font-sans: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Source Han Sans SC', system-ui, -apple-system,
+    'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'SFMono-Regular', Menlo, Consolas, monospace;
+  --font-size-sm: 12px;
+  --font-size-base: 14px;
+  --font-size-lg: 16px;
+
+  /* Element Plus 变量覆盖：主色与语义色跟随令牌 */
+  --el-color-primary: var(--color-accent);
+  --el-color-primary-light-3: #6d9af2;
+  --el-color-primary-light-5: #97b7f6;
+  --el-color-primary-light-7: #c1d4fa;
+  --el-color-primary-light-8: #d5e2fb;
+  --el-color-primary-light-9: #eaf1fd;
+  --el-color-primary-dark-2: #2659be;
+  --el-color-success: var(--color-success);
+  --el-color-success-light-9: var(--color-success-soft);
+  --el-color-warning: var(--color-warning);
+  --el-color-warning-light-9: var(--color-warning-soft);
+  --el-color-danger: var(--color-danger);
+  --el-color-danger-light-9: var(--color-danger-soft);
+  --el-color-info: var(--color-info);
+  --el-color-info-light-9: var(--color-info-soft);
+  --el-border-radius-base: var(--radius-sm);
+  --el-border-color: var(--color-border);
+  --el-border-color-light: var(--color-border-subtle);
+  --el-border-color-lighter: var(--color-border-subtle);
+  --el-text-color-primary: var(--color-text-primary);
+  --el-text-color-regular: var(--color-text-secondary);
+  --el-font-family: var(--font-sans);
+  --el-font-size-base: var(--font-size-base);
+  --el-bg-color: var(--color-bg-panel);
+  --el-bg-color-page: var(--color-bg-base);
+  --el-fill-color-light: var(--color-bg-elevated);
+  --el-fill-color-lighter: var(--color-bg-elevated);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-bg-base);
+  color: var(--color-text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-base);
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3,
+h4,
+p {
+  margin: 0;
+}
+
+a {
+  color: var(--color-accent);
+}
+
+:where(button, a, [tabindex], .el-button):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* 通用工具类 */
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.muted {
+  color: var(--color-text-dim);
+}
+
+.panel {
+  background: var(--color-bg-panel);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-panel);
+}
+
+/* 表格：统一表头、行高与边框，视觉上与面板融为一体 */
+.el-table {
+  --el-table-header-bg-color: var(--color-bg-sunken);
+  --el-table-header-text-color: var(--color-text-secondary);
+  --el-table-row-hover-bg-color: var(--color-accent-soft);
+  --el-table-border-color: var(--color-border-subtle);
+  --el-table-text-color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.el-table th.el-table__cell {
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.el-table .cell {
+  line-height: 1.5;
+}
+
+/* 触摸目标：窄屏按钮与分页器不小于 40px */
+@media (max-width: 720px) {
+  :where(.el-button, .el-pagination button, .el-pagination .el-pager li) {
+    min-height: 40px;
+  }
+}

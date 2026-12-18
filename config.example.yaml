@@ -1,0 +1,77 @@
+# Runner Deck 配置示例
+#
+# 复制为 config.yaml 后按需修改。默认 mock 模式：不会连接或改动任何真实机器。
+# 环境变量可覆盖：RUNNERDECK_CONFIG / RUNNERDECK_LISTEN / RUNNERDECK_DB / RUNNERDECK_TRANSPORT
+
+# 管理台监听地址。默认只监听本机，远程访问建议使用 SSH 隧道。
+listen: "127.0.0.1:8090"
+db_path: "./data/runnerdeck.db"
+
+# mock：内存模拟集群，开箱即用，适合演示与开发。
+# ssh ：通过 SSH 管理每台 Runner 虚拟机。
+transport: "mock"
+
+# SSE 实时状态：有页面连接时，后端按该间隔后台探测并推送状态；0s 关闭后台探测。
+status_refresh_interval: "30s"
+
+# SSH 默认值（transport=ssh 时生效，节点可单独覆盖）
+ssh_defaults:
+  user: "ubuntu"
+  port: 22
+  key_path: "~/.ssh/id_ed25519"
+  # 新建节点未填 runner_dir / use_sudo 时的默认值
+  runner_dir: "/opt/actions-runner"
+  use_sudo: false
+  # 可选：存放 SSH 密码的环境变量名；配置文件里不要写明文密码
+  password_env: ""
+  # 可选：known_hosts 路径；留空则使用 ~/.ssh/known_hosts
+  known_hosts: ""
+  # 仅局域网自签场景下才建议开启，会跳过主机指纹校验
+  insecure_ignore_host_key: false
+  # 可选：跳板机。Runner 位于 libvirt NAT（192.168.122.0/24）时，
+  # 先 SSH 到 KVM 宿主机，再经 direct-tcpip 连接各节点。
+  jump:
+    address: ""            # 例如 "192.168.110.11"
+    port: 22
+    user: ""               # 例如 "deploy"
+    key_path: ""           # 例如 "~/.ssh/id_ed25519"
+    password_env: ""       # 可选，跳板机密码所在环境变量名
+    known_hosts: ""
+    insecure_ignore_host_key: false
+
+# 可选：KVM 宿主机（就是 Cockpit 所在的 192.168.110.11），用于发现 gh-runner-* 虚拟机。
+# 未配置时 /discover 返回 hypervisor_not_configured。
+hypervisor:
+  address: "192.168.110.11"
+  port: 22
+  user: "rick"
+  key_path: "~/.ssh/id_ed25519"
+  # 宿主机上执行 virsh 是否需要 sudo（当前用户不在 libvirt 组时需要）
+  use_sudo: false
+  # 只发现这个前缀的虚拟机
+  vm_name_prefix: "gh-runner"
+  # 导入节点时使用的默认 guest 登录用户与 Runner 安装目录
+  guest_user: "ubuntu"
+  guest_runner_dir: "/opt/actions-runner"
+
+# 可选：从 GitHub 拉取 Runner 在线/忙碌状态。
+# repo 级需要 repo 权限；org 级需要 admin:org 权限。
+github:
+  scope: "repo" # repo | org
+  owner: "LinuxSuRen"
+  repo: "self-hosted-runners"
+  token_env: "GITHUB_TOKEN"
+
+# 可选：仅当数据库为空时导入的固定节点清单（也可在界面里添加）。
+seed_nodes: []
+#  - name: "gh-runner-01"
+#    address: "192.168.110.21"
+#    ssh_port: 22
+#    ssh_user: "ubuntu"
+#    use_sudo: true
+#    runner_dir: "/opt/actions-runner"
+#    service_name: ""   # 留空自动探测 actions.runner.* 服务
+#    labels: ["self-hosted", "linux", "x64"]
+#    note: ""
+#    enabled: true
+#    password_env: ""

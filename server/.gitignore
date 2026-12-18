@@ -1,0 +1,9 @@
+# Build artifacts and local state of the backend.
+/data/
+/bin/
+/runnerdeck
+
+# Front-end build output copied here by the root Makefile. Only the placeholder
+# is tracked so go:embed always finds the directory.
+/internal/webdist/dist/*
+!/internal/webdist/dist/.gitkeep

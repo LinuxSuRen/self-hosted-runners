@@ -1,0 +1,15 @@
+# pnpm 12 的依赖发布时间冷却策略：显式放行这些已 review 的版本，
+# 否则 `pnpm install --frozen-lockfile` 会因冷却期拒绝安装（CI 与本地一致）。
+minimumReleaseAgeExclude:
+  - '@vitejs/plugin-vue@6.1.2'
+  - '@vue/compiler-core@3.5.48'
+  - '@vue/compiler-dom@3.5.48'
+  - '@vue/compiler-sfc@3.5.48'
+  - '@vue/compiler-ssr@3.5.48'
+  - '@vue/reactivity@3.5.48'
+  - '@vue/runtime-core@3.5.48'
+  - '@vue/runtime-dom@3.5.48'
+  - '@vue/server-renderer@3.5.48'
+  - '@vue/shared@3.5.48'
+  - element-plus@2.14.10
+  - vue@3.5.48

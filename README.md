@@ -20,6 +20,9 @@
 - **批量操作**：勾选多台 Runner，一键刷新、启动、停止、重启；单点失败不影响其他节点。
 - **环境变量注入**：向选中 Runner 的 `<runner_dir>/.env` 批量写入/删除变量，值明文展示与注入；
   应用后可选重启，默认**等 Runner 空闲后再重启**；强制立即重启需二次确认。
+- **Docker 配置**：批量注入 Docker daemon 代理、Docker CLI 代理、Runner 任务环境代理，
+  以及通用 `/etc/docker/daemon.json`（如镜像加速）；文件先备份、daemon.json 先校验，
+  Docker 重启后健康检查失败自动回滚；默认等 Runner 空闲后重启，强制重启需二次确认。
 - **日志排障**：查看 Runner 服务的 journal 尾部日志。
 - **虚拟机发现**：通过 KVM 宿主机 `virsh` 列出 `gh-runner-*` 虚拟机与 IP，勾选一键纳管。
 - **操作审计**：记录每次启停、重启、环境变量操作的目标与结果。
@@ -34,6 +37,10 @@
 | 运行日志 | 窄屏（390px） |
 |---|---|
 | ![运行日志](docs/screenshot-logs.png) | ![窄屏](docs/screenshot-mobile.png) |
+
+| Docker 配置 | Docker 配置结果 |
+|---|---|
+| ![Docker 配置](docs/screenshot-docker.png) | ![Docker 配置结果](docs/screenshot-docker-result.png) |
 
 ## 快速开始
 
@@ -232,15 +239,18 @@ make build    # 构建内嵌前端的单二进制 bin/runnerdeck
 
 ## 测试与验证
 
-- **Go**：`go test ./...` 覆盖配置、HTTP 契约、Mock 传输、`.env` 行级合并；
+- **Go**：`go test ./...` 覆盖配置、HTTP 契约、Mock 传输、`.env` 行级合并、Docker 配置
+  （代理三层、CLI 保留 auths、daemon.json 校验、重启/回滚）；
   `internal/transport` 内置一个**进程内 SSH 服务器**集成测试，在真实 SSH 协议下验证
-  认证（agent → 私钥 → 密码）、服务探测、启停、SFTP 读写 `.env` 与 journalctl 解析，
+  认证（agent → 私钥 → 密码）、服务探测、启停、SFTP 读写 `.env`/Docker 配置与 journalctl 解析，
   不依赖外部机器。
-- **前端**：Vitest 10 个纯函数用例（状态/错误码中文映射、时间格式化）。
+- **前端**：Vitest 31 个纯函数用例（状态/错误码中文映射、时间格式化、Docker 请求组装与校验）。
 - **真实集群（只读 + 单台空闲重启）**：经 KVM 宿主机跳板对 5 台 NAT 内 `gh-runner-*` 完成发现、纳管、
   状态刷新、journalctl 日志、`.env` 变量写入/回滚与审计；空闲的 `gh-runner-2` 重启后 3.3s 重新
   `Listening for Jobs`；在忙碌节点上以 `wait_timeout_seconds=2` 验证了等待空闲超时返回 `still_busy`
   且不重启、环境变量已写入（随后回滚）；在线/忙碌由 `Runner.Worker` 进程推导。
+  另对真实 Runner 只读验证了 Docker 配置读取（daemon/CLI/Runner 三层代理、Docker 29.1.3、
+  daemon.json 状态），确认响应不含 `.docker/config.json` 的 auths。
 - **端到端**：Playwright 驱动真实前后端链路，覆盖 SSE 实时推送（首屏之后无 /nodes、/summary 轮询）、
   GitHub 项目链接、批量重启、环境变量注入、等待空闲重启与强制重启确认、
   日志抽屉、虚拟机发现、操作审计、窄屏无整页横向滚动、浏览器控制台无错误。

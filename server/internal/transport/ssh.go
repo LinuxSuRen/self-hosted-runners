@@ -32,8 +32,46 @@ const waitIdlePollInterval = 5 * time.Second
 
 // SSH is the real transport: one short-lived SSH connection per operation.
 type SSH struct {
-	defaults config.SSHDefaults
-	logger   *slog.Logger
+	defaults    config.SSHDefaults
+	logger      *slog.Logger
+	dockerPaths DockerPaths
+}
+
+// DockerPaths overrides the remote locations of Docker configuration files.
+// Empty fields use the production defaults. It exists so the in-process SSH
+// integration tests can run against a temporary root; production never sets it.
+type DockerPaths struct {
+	SystemdDir     string
+	DaemonJSONPath string
+	HomeDir        string
+	TempDir        string
+}
+
+// SetDockerPaths overrides the Docker configuration locations (test hook).
+func (t *SSH) SetDockerPaths(paths DockerPaths) { t.dockerPaths = paths }
+
+// dockerSystemdDir returns the effective systemd unit directory.
+func (t *SSH) dockerSystemdDir() string {
+	if dir := strings.TrimSpace(t.dockerPaths.SystemdDir); dir != "" {
+		return dir
+	}
+	return defaultDockerSystemdDir
+}
+
+// dockerTempDir returns the remote temp directory for uploads.
+func (t *SSH) dockerTempDir() string {
+	if dir := strings.TrimSpace(t.dockerPaths.TempDir); dir != "" {
+		return dir
+	}
+	return "/tmp"
+}
+
+// dockerDaemonJSONPath returns the effective /etc/docker/daemon.json path.
+func (t *SSH) dockerDaemonJSONPath() string {
+	if path := strings.TrimSpace(t.dockerPaths.DaemonJSONPath); path != "" {
+		return path
+	}
+	return defaultDockerDaemonJSON
 }
 
 // NewSSH creates the SSH transport.

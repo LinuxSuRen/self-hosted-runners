@@ -606,6 +606,14 @@ func (f failingTransport) WaitIdle(context.Context, *model.Node, time.Duration) 
 	return apperr.New(f.code)
 }
 
+func (f failingTransport) ReadDockerConfig(context.Context, *model.Node) (model.DockerConfig, error) {
+	return model.DockerConfig{}, apperr.New(f.code)
+}
+
+func (f failingTransport) ApplyDockerConfig(context.Context, *model.Node, model.DockerChange) (model.DockerApplyResult, error) {
+	return model.DockerApplyResult{}, apperr.New(f.code)
+}
+
 func TestTransportErrorCodes(t *testing.T) {
 	router, _ := newTestRouter(t, failingTransport{code: apperr.CodeSSHUnreachable}, nil)
 	node := createNode(t, router, simpleNode("gh-runner-01"))
@@ -636,6 +644,21 @@ func TestTransportErrorCodes(t *testing.T) {
 	// No discovery source configured in ssh mode.
 	requireError(t, doRequest(t, router, http.MethodPost, "/api/v1/discover", nil),
 		http.StatusBadRequest, apperr.CodeHypervisorNotConfigured)
+
+	// Docker reads fail with the upstream code; Docker applies are reported per
+	// node instead of failing the whole batch.
+	requireError(t, doRequest(t, router, http.MethodGet, fmt.Sprintf("/api/v1/nodes/%d/docker", node.ID), nil),
+		http.StatusBadGateway, apperr.CodeSSHUnreachable)
+	rec = doRequest(t, router, http.MethodPost, "/api/v1/nodes/docker", map[string]any{
+		"node_ids":     []uint{node.ID},
+		"daemon_proxy": map[string]string{"http_proxy": "http://192.168.110.40:7890"},
+		"restart_mode": "none",
+	})
+	requireStatus(t, rec, http.StatusOK)
+	dockerResult := decodeJSON[model.DockerApplyResponse](t, rec)
+	if dockerResult.Results[0].OK || dockerResult.Results[0].ErrorCode != apperr.CodeSSHUnreachable {
+		t.Fatalf("docker apply result = %+v", dockerResult.Results[0])
+	}
 }
 
 func TestLogsValidation(t *testing.T) {
@@ -1095,5 +1118,308 @@ func TestServicePublishesRealtimeEvents(t *testing.T) {
 	}
 	if len(snapshot.Nodes) != 0 {
 		t.Fatalf("snapshot after delete = %+v", snapshot.Nodes)
+	}
+}
+
+// dockerPartialTransport delegates to the mock transport but fails Docker
+// applies for one specific node name, to exercise partial batch failures.
+type dockerPartialTransport struct {
+	transport.Transport
+	failNodeName string
+}
+
+func (d dockerPartialTransport) ApplyDockerConfig(ctx context.Context, n *model.Node, change model.DockerChange) (model.DockerApplyResult, error) {
+	if n.Name == d.failNodeName {
+		return model.DockerApplyResult{}, apperr.New(apperr.CodeSSHUnreachable)
+	}
+	return d.Transport.ApplyDockerConfig(ctx, n, change)
+}
+
+// TestDockerConfigContract covers GET /nodes/:id/docker and POST /nodes/docker.
+func TestDockerConfigContract(t *testing.T) {
+	router, _ := newDefaultRouter(t)
+	node := createNode(t, router, simpleNode("gh-runner-docker"))
+	dockerPath := fmt.Sprintf("/api/v1/nodes/%d/docker", node.ID)
+
+	rec := doRequest(t, router, http.MethodGet, dockerPath, nil)
+	requireStatus(t, rec, http.StatusOK)
+	initial := decodeJSON[model.DockerConfigResponse](t, rec)
+	if !initial.Docker.Active || initial.Docker.Version != "29.1.3" || initial.Docker.RunningContainers != 0 {
+		t.Fatalf("docker info = %+v", initial.Docker)
+	}
+	if initial.DaemonProxy.Path != "/etc/systemd/system/docker.service.d/http-proxy.conf" {
+		t.Fatalf("daemon proxy path = %q", initial.DaemonProxy.Path)
+	}
+	if !strings.HasSuffix(initial.CLIProxy.Path, "/.docker/config.json") {
+		t.Fatalf("cli proxy path = %q", initial.CLIProxy.Path)
+	}
+	if !strings.Contains(initial.RunnerProxy.Path, "actions.runner.") {
+		t.Fatalf("runner proxy path = %q", initial.RunnerProxy.Path)
+	}
+	if initial.HasDaemonJSON || initial.DaemonJSON != "" {
+		t.Fatalf("unexpected daemon json: %+v", initial)
+	}
+
+	const proxyURL = "http://192.168.110.40:7890"
+	daemonJSON := `{"registry-mirrors":["https://mirror.example.com"]}`
+	rec = doRequest(t, router, http.MethodPost, "/api/v1/nodes/docker", map[string]any{
+		"node_ids": []uint{node.ID},
+		"daemon_proxy": map[string]string{
+			"http_proxy": proxyURL, "https_proxy": proxyURL, "no_proxy": "localhost,127.0.0.1",
+		},
+		"cli_proxy":    map[string]string{"http_proxy": proxyURL},
+		"runner_proxy": map[string]string{"no_proxy": "localhost"},
+		"daemon_json":  daemonJSON,
+		"restart_mode": "none",
+	})
+	requireStatus(t, rec, http.StatusOK)
+	applied := decodeJSON[model.DockerApplyResponse](t, rec)
+	if len(applied.Results) != 1 {
+		t.Fatalf("results = %+v", applied.Results)
+	}
+	item := applied.Results[0]
+	if !item.OK || item.ErrorCode != "" {
+		t.Fatalf("apply result = %+v", item)
+	}
+	if !item.Applied.DaemonProxy || !item.Applied.CLIProxy || !item.Applied.RunnerProxy || !item.Applied.DaemonJSON {
+		t.Fatalf("applied flags = %+v", item.Applied)
+	}
+	if item.Restarted.Docker || item.Restarted.Runner || !item.RestartRequired || item.RolledBack {
+		t.Fatalf("restart flags = %+v", item.DockerApplyResult)
+	}
+	if item.Status.CheckedAt == nil {
+		t.Fatal("node status should be refreshed after a docker apply")
+	}
+
+	rec = doRequest(t, router, http.MethodGet, dockerPath, nil)
+	requireStatus(t, rec, http.StatusOK)
+	updated := decodeJSON[model.DockerConfigResponse](t, rec)
+	if updated.DaemonProxy.HTTPProxy != proxyURL || updated.CLIProxy.HTTPProxy != proxyURL {
+		t.Fatalf("proxies not read back: %+v", updated)
+	}
+	if updated.RunnerProxy.NoProxy != "localhost" {
+		t.Fatalf("runner proxy not read back: %+v", updated.RunnerProxy)
+	}
+	if !updated.HasDaemonJSON || updated.DaemonJSON != daemonJSON {
+		t.Fatalf("daemon json not read back: %+v", updated)
+	}
+
+	// Audit detail must describe layers and restart mode without values.
+	rec = doRequest(t, router, http.MethodGet, "/api/v1/operations", nil)
+	requireStatus(t, rec, http.StatusOK)
+	auditBody := rec.Body.String()
+	if strings.Contains(auditBody, proxyURL) || strings.Contains(auditBody, "mirror.example.com") {
+		t.Fatalf("audit records leaked docker configuration values: %s", auditBody)
+	}
+	operations := decodeJSON[model.PageResponse[model.OperationView]](t, rec)
+	if operations.Data[0].Action != "docker_apply" {
+		t.Fatalf("audit action = %q", operations.Data[0].Action)
+	}
+	detail := operations.Data[0].Detail
+	for _, want := range []string{"daemon_proxy", "cli_proxy", "runner_proxy", "daemon_json", "只写入不重启", "1 个成功"} {
+		if !strings.Contains(detail, want) {
+			t.Fatalf("audit detail %q missing %q", detail, want)
+		}
+	}
+
+	// Clearing one layer removes its values.
+	rec = doRequest(t, router, http.MethodPost, "/api/v1/nodes/docker", map[string]any{
+		"node_ids":     []uint{node.ID},
+		"daemon_proxy": map[string]string{},
+		"restart_mode": "none",
+	})
+	requireStatus(t, rec, http.StatusOK)
+	cleared := decodeJSON[model.DockerApplyResponse](t, rec)
+	if !cleared.Results[0].Applied.DaemonProxy {
+		t.Fatalf("clearing should be reported as applied: %+v", cleared.Results[0])
+	}
+	rec = doRequest(t, router, http.MethodGet, dockerPath, nil)
+	requireStatus(t, rec, http.StatusOK)
+	if after := decodeJSON[model.DockerConfigResponse](t, rec); !after.DaemonProxy.Empty() {
+		t.Fatalf("daemon layer not cleared: %+v", after.DaemonProxy)
+	}
+
+	requireError(t, doRequest(t, router, http.MethodGet, "/api/v1/nodes/99999/docker", nil),
+		http.StatusNotFound, apperr.CodeNotFound)
+}
+
+// TestDockerApplyValidation covers POST /nodes/docker request validation.
+func TestDockerApplyValidation(t *testing.T) {
+	router, _ := newDefaultRouter(t)
+	node := createNode(t, router, simpleNode("gh-runner-docker"))
+	base := func() map[string]any {
+		return map[string]any{
+			"node_ids": []uint{node.ID},
+			"daemon_proxy": map[string]string{
+				"http_proxy": "http://192.168.110.40:7890",
+			},
+		}
+	}
+
+	noLayers := map[string]any{"node_ids": []uint{node.ID}}
+	requireError(t, doRequest(t, router, http.MethodPost, "/api/v1/nodes/docker", noLayers),
+		http.StatusBadRequest, apperr.CodeInvalidArgument)
+
+	noNodes := base()
+	noNodes["node_ids"] = []uint{}
+	requireError(t, doRequest(t, router, http.MethodPost, "/api/v1/nodes/docker", noNodes),
+		http.StatusBadRequest, apperr.CodeInvalidArgument)
+
+	badProxy := base()
+	badProxy["daemon_proxy"] = map[string]string{"http_proxy": "ftp://proxy:7890"}
+	requireError(t, doRequest(t, router, http.MethodPost, "/api/v1/nodes/docker", badProxy),
+		http.StatusBadRequest, apperr.CodeInvalidArgument)
+
+	badNoProxy := base()
+	badNoProxy["cli_proxy"] = map[string]string{"no_proxy": strings.Repeat("a", 2049)}
+	requireError(t, doRequest(t, router, http.MethodPost, "/api/v1/nodes/docker", badNoProxy),
+		http.StatusBadRequest, apperr.CodeInvalidArgument)
+
+	badJSONShape := base()
+	badJSONShape["daemon_json"] = "[]"
+	requireError(t, doRequest(t, router, http.MethodPost, "/api/v1/nodes/docker", badJSONShape),
+		http.StatusBadRequest, apperr.CodeInvalidArgument)
+
+	tooLargeJSON := base()
+	tooLargeJSON["daemon_json"] = `{"blob":"` + strings.Repeat("x", 65536) + `"}`
+	requireError(t, doRequest(t, router, http.MethodPost, "/api/v1/nodes/docker", tooLargeJSON),
+		http.StatusBadRequest, apperr.CodeInvalidArgument)
+
+	badMode := base()
+	badMode["restart_mode"] = "later"
+	requireError(t, doRequest(t, router, http.MethodPost, "/api/v1/nodes/docker", badMode),
+		http.StatusBadRequest, apperr.CodeInvalidArgument)
+
+	badTimeout := base()
+	badTimeout["wait_timeout_seconds"] = 7201
+	requireError(t, doRequest(t, router, http.MethodPost, "/api/v1/nodes/docker", badTimeout),
+		http.StatusBadRequest, apperr.CodeInvalidArgument)
+	badTimeout["wait_timeout_seconds"] = -1
+	requireError(t, doRequest(t, router, http.MethodPost, "/api/v1/nodes/docker", badTimeout),
+		http.StatusBadRequest, apperr.CodeInvalidArgument)
+
+	// An empty proxy layer is a valid "clear" request.
+	rec := doRequest(t, router, http.MethodPost, "/api/v1/nodes/docker", map[string]any{
+		"node_ids":     []uint{node.ID},
+		"daemon_proxy": map[string]string{},
+		"restart_mode": "none",
+	})
+	requireStatus(t, rec, http.StatusOK)
+}
+
+// TestDockerApplyPartialFailure checks that one failing node does not fail the
+// whole batch and that the audit/result report the partial state.
+func TestDockerApplyPartialFailure(t *testing.T) {
+	remote := dockerPartialTransport{
+		Transport:    transport.NewMock(),
+		failNodeName: "gh-runner-docker-fail",
+	}
+	svc, _ := newTestService(t, remote, transport.NewMockDiscovery())
+	router := handler.NewRouter(handler.Deps{Service: svc, Logger: discardLogger()})
+
+	good := createNode(t, router, simpleNode("gh-runner-docker-good"))
+	bad := createNode(t, router, simpleNode("gh-runner-docker-fail"))
+	rec := doRequest(t, router, http.MethodPost, "/api/v1/nodes/docker", map[string]any{
+		"node_ids":     []uint{good.ID, bad.ID},
+		"daemon_proxy": map[string]string{"http_proxy": "http://192.168.110.40:7890"},
+		"restart_mode": "none",
+	})
+	requireStatus(t, rec, http.StatusOK)
+	response := decodeJSON[model.DockerApplyResponse](t, rec)
+	if len(response.Results) != 2 {
+		t.Fatalf("results = %+v", response.Results)
+	}
+	byName := map[string]model.DockerApplyResultItem{}
+	for _, item := range response.Results {
+		byName[item.Name] = item
+	}
+	if !byName["gh-runner-docker-good"].OK {
+		t.Fatalf("good node result = %+v", byName["gh-runner-docker-good"])
+	}
+	failed := byName["gh-runner-docker-fail"]
+	if failed.OK || failed.ErrorCode != apperr.CodeSSHUnreachable {
+		t.Fatalf("failed node result = %+v", failed)
+	}
+
+	rec = doRequest(t, router, http.MethodGet, "/api/v1/operations", nil)
+	requireStatus(t, rec, http.StatusOK)
+	operations := decodeJSON[model.PageResponse[model.OperationView]](t, rec)
+	if operations.Data[0].Status != "partial" {
+		t.Fatalf("audit status = %q, want partial", operations.Data[0].Status)
+	}
+	if !strings.Contains(operations.Data[0].Detail, "1 个成功，1 个失败") {
+		t.Fatalf("audit detail = %q", operations.Data[0].Detail)
+	}
+}
+
+// dockerUnhealthyTransport returns a rolled-back unhealthy result, exercising
+// the API contract of the rollback fields.
+type dockerUnhealthyTransport struct {
+	transport.Transport
+}
+
+func (d dockerUnhealthyTransport) ApplyDockerConfig(context.Context, *model.Node, model.DockerChange) (model.DockerApplyResult, error) {
+	return model.DockerApplyResult{
+		Applied:         model.DockerApplied{DaemonProxy: true},
+		Restarted:       model.DockerRestarted{},
+		RestartRequired: false,
+		RolledBack:      true,
+	}, apperr.DockerUnhealthy(fmt.Errorf("docker did not become healthy"))
+}
+
+// TestDockerRollbackResponse checks rolled_back/error_code in the API response.
+func TestDockerRollbackResponse(t *testing.T) {
+	remote := dockerUnhealthyTransport{Transport: transport.NewMock()}
+	svc, _ := newTestService(t, remote, transport.NewMockDiscovery())
+	router := handler.NewRouter(handler.Deps{Service: svc, Logger: discardLogger()})
+	node := createNode(t, router, simpleNode("gh-runner-docker"))
+
+	rec := doRequest(t, router, http.MethodPost, "/api/v1/nodes/docker", map[string]any{
+		"node_ids":     []uint{node.ID},
+		"daemon_proxy": map[string]string{"http_proxy": "http://192.168.110.40:7890"},
+		"restart_mode": "force",
+	})
+	requireStatus(t, rec, http.StatusOK)
+	response := decodeJSON[model.DockerApplyResponse](t, rec)
+	item := response.Results[0]
+	if item.OK || item.ErrorCode != apperr.CodeDockerUnhealthy {
+		t.Fatalf("rollback result = %+v", item)
+	}
+	if !item.RolledBack || !item.Applied.DaemonProxy || item.Restarted.Docker {
+		t.Fatalf("rollback fields = %+v", item.DockerApplyResult)
+	}
+}
+
+// TestDockerPublishesRealtimeEvents checks that a docker apply publishes node
+// and summary events for the live view.
+func TestDockerPublishesRealtimeEvents(t *testing.T) {
+	router, hub := newTestRouterWithHub(t)
+	node := createNode(t, router, simpleNode("gh-runner-docker"))
+	events, unsubscribe := hub.Subscribe()
+	defer unsubscribe()
+
+	rec := doRequest(t, router, http.MethodPost, "/api/v1/nodes/docker", map[string]any{
+		"node_ids":     []uint{node.ID},
+		"daemon_proxy": map[string]string{"http_proxy": "http://192.168.110.40:7890"},
+		"restart_mode": "none",
+	})
+	requireStatus(t, rec, http.StatusOK)
+
+	next := func() realtime.Event {
+		t.Helper()
+		select {
+		case event := <-events:
+			return event
+		case <-time.After(3 * time.Second):
+			t.Fatal("timeout waiting for realtime event")
+			return realtime.Event{}
+		}
+	}
+	first, second := next(), next()
+	if first.Name != "node" || second.Name != "summary" {
+		t.Fatalf("events = %q, %q", first.Name, second.Name)
+	}
+	if !strings.Contains(string(first.Data), "gh-runner-docker") {
+		t.Fatalf("node event payload = %s", first.Data)
 	}
 }

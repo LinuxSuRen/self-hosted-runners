@@ -27,6 +27,8 @@ const (
 	CodeGitHubAPIFailed         = "github_api_failed"
 	CodeNoTargets               = "no_targets"
 	CodeStillBusy               = "still_busy"
+	CodeDockerValidateFailed    = "docker_validate_failed"
+	CodeDockerUnhealthy         = "docker_unhealthy"
 )
 
 // messages maps every stable code to its default user-facing Chinese text.
@@ -46,6 +48,8 @@ var messages = map[string]string{
 	CodeGitHubAPIFailed:         "获取 GitHub Runner 状态失败，请检查令牌权限",
 	CodeNoTargets:               "请先选择节点",
 	CodeStillBusy:               "Runner 仍在执行任务，环境变量已写入，将在下次重启后生效",
+	CodeDockerValidateFailed:    "Docker 配置校验失败，未做任何修改",
+	CodeDockerUnhealthy:         "Docker 重启失败，已恢复原配置",
 }
 
 // httpStatus maps a stable code to the HTTP status mandated by the contract.
@@ -65,6 +69,8 @@ var httpStatus = map[string]int{
 	CodeGitHubAPIFailed:         http.StatusBadGateway,
 	CodeNoTargets:               http.StatusBadRequest,
 	CodeStillBusy:               http.StatusConflict,
+	CodeDockerValidateFailed:    http.StatusBadRequest,
+	CodeDockerUnhealthy:         http.StatusBadGateway,
 }
 
 // Error is a user-facing error with a stable code. Cause is logged only.
@@ -171,6 +177,13 @@ func NoTargets() *Error { return New(CodeNoTargets) }
 // StillBusy builds the "waited too long for an idle runner" error. The env
 // file has already been written, only the restart was skipped.
 func StillBusy() *Error { return New(CodeStillBusy) }
+
+// DockerValidateFailed builds a daemon.json validation error. Nothing was
+// modified on the node.
+func DockerValidateFailed(cause error) *Error { return Wrap(CodeDockerValidateFailed, cause) }
+
+// DockerUnhealthy builds a "docker restart failed and was rolled back" error.
+func DockerUnhealthy(cause error) *Error { return Wrap(CodeDockerUnhealthy, cause) }
 
 // From converts any error to an *Error. Foreign errors become internal errors
 // so that raw technical details never reach the API response.

@@ -71,6 +71,8 @@ func NewRouter(deps Deps) *gin.Engine {
 		v1.POST("/nodes/:id/refresh", h.refreshNode)
 		v1.GET("/nodes/:id/env", h.getEnv)
 		v1.GET("/nodes/:id/logs", h.logs)
+		v1.GET("/nodes/:id/docker", h.getDockerConfig)
+		v1.POST("/nodes/docker", h.applyDockerConfig)
 
 		v1.GET("/operations", h.listOperations)
 		v1.POST("/discover", h.discover)

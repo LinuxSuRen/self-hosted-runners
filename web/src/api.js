@@ -8,6 +8,8 @@ const REQUEST_TIMEOUT_MS = 15000
 const REMOTE_TIMEOUT_MS = 60000
 // 环境变量写入默认「等待空闲后重启」，最长等待 30 分钟，请求超时放宽到 31 分钟。
 const ENV_APPLY_TIMEOUT_MS = 31 * 60 * 1000
+// Docker 配置同样可能需要等 Runner 空闲后再重启，超时与 env 一致。
+const DOCKER_APPLY_TIMEOUT_MS = 31 * 60 * 1000
 const NETWORK_MESSAGE = '无法连接后端服务，请确认服务已启动'
 const TIMEOUT_MESSAGE = '操作超时，请稍后重试'
 
@@ -153,6 +155,32 @@ export function applyNodeEnv({ nodeIds, set, unset, restart, force = false, wait
 
 export function getNodeLogs(id, lines = 200) {
   return request(`/nodes/${encodeURIComponent(id)}/logs${buildQuery({ lines })}`, { timeout: REMOTE_TIMEOUT_MS })
+}
+
+export function getNodeDocker(id) {
+  return request(`/nodes/${encodeURIComponent(id)}/docker`, { timeout: REMOTE_TIMEOUT_MS })
+}
+
+// 省略某层 / daemonJson 表示不修改；daemonJson 传空串表示删除 daemon.json。
+export function applyDocker({
+  nodeIds,
+  daemonProxy,
+  cliProxy,
+  runnerProxy,
+  daemonJson,
+  restartMode = 'when_idle',
+  waitTimeoutSeconds = 1800,
+}) {
+  const body = {
+    node_ids: nodeIds,
+    restart_mode: restartMode,
+    wait_timeout_seconds: waitTimeoutSeconds,
+  }
+  if (daemonProxy !== undefined) body.daemon_proxy = daemonProxy
+  if (cliProxy !== undefined) body.cli_proxy = cliProxy
+  if (runnerProxy !== undefined) body.runner_proxy = runnerProxy
+  if (daemonJson !== undefined) body.daemon_json = daemonJson
+  return request('/nodes/docker', { method: 'POST', body, timeout: DOCKER_APPLY_TIMEOUT_MS })
 }
 
 export function getOperations({ page = 1, pageSize = 20 } = {}) {

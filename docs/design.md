@@ -120,6 +120,18 @@ type Transport interface {
 - 返回候选列表（含是否已纳管），由前端选择导入为节点；宿主机不直接操作 Runner。
 - 地址解析不到（无 DHCP lease / 无 guest agent）时 address 为空，前端提示手工填写。
 
+### 3.4 Docker 配置（可选能力）
+
+- 管理 Docker daemon 代理：写 `/etc/systemd/system/docker.service.d/http-proxy.conf`
+  （`HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`），`daemon-reload` + 重启 Docker 生效。
+- 管理 Docker CLI 代理：只合并 `~/.docker/config.json` 的 `proxies.default`，
+  保留 `auths` 等字段，写后无需重启；**接口与日志都不得返回/记录 `auths`**。
+- 管理 Runner 任务环境代理：写 `actions.runner.*.service.d/proxy.conf`，重启 Runner 服务生效。
+- 通用 `/etc/docker/daemon.json`：支持 `registry-mirrors`、`insecure-registries`、`log-opts` 等；
+  替换前用 `dockerd --validate --config-file` 校验，失败不做任何修改。
+- 安全：所有文件先备份；Docker 重启后做健康检查，失败自动恢复备份并回滚；
+  重启默认等待 Runner 空闲，强制重启需管理台二次确认；审计不含代理凭据与配置内容。
+
 ## 4. GitHub 状态增强（可选）
 
 - 配置 `github.scope=repo|org`、`owner`、`repo` 与 `token_env`（环境变量名，默认

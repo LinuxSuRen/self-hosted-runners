@@ -9,6 +9,7 @@
       @refresh="handleRefresh"
       @batch="handleBatch"
       @env="openEnvForSelection"
+      @docker="openDockerForSelection"
       @add="openCreate"
       @discover="discoverVisible = true"
     />
@@ -50,6 +51,7 @@
     </RunnerTable>
 
     <EnvDialog v-model:visible="envVisible" :nodes="envNodes" @applied="handleEnvApplied" />
+    <DockerDialog v-model:visible="dockerVisible" :nodes="dockerNodes" @applied="reload" />
     <LogsDrawer v-model:visible="logsVisible" :node="logNode" />
     <NodeFormDialog v-model:visible="formVisible" :node="formNode" @saved="reload" />
     <DiscoverDialog v-model:visible="discoverVisible" :config="deck.config" @imported="reload" />
@@ -70,6 +72,7 @@ import ErrorBanner from '../components/ErrorBanner.vue'
 import EmptyState from '../components/EmptyState.vue'
 import RunnerTable from '../components/RunnerTable.vue'
 import EnvDialog from '../components/EnvDialog.vue'
+import DockerDialog from '../components/DockerDialog.vue'
 import LogsDrawer from '../components/LogsDrawer.vue'
 import NodeFormDialog from '../components/NodeFormDialog.vue'
 import DiscoverDialog from '../components/DiscoverDialog.vue'
@@ -80,6 +83,8 @@ const batchResult = ref(null)
 const refreshing = ref(false)
 const envVisible = ref(false)
 const envNodes = ref([])
+const dockerVisible = ref(false)
+const dockerNodes = ref([])
 const logsVisible = ref(false)
 const logNode = ref(null)
 const formVisible = ref(false)
@@ -177,6 +182,12 @@ function openEnvForSelection() {
 function openEnvForNode(row) {
   envNodes.value = [row]
   envVisible.value = true
+}
+
+function openDockerForSelection() {
+  if (selectedNodes.value.length === 0) return
+  dockerNodes.value = [...selectedNodes.value]
+  dockerVisible.value = true
 }
 
 function handleEnvApplied(results) {

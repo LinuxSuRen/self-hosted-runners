@@ -37,6 +37,8 @@ describe('错误码中文映射', () => {
       'github_api_failed',
       'no_targets',
       'still_busy',
+      'docker_validate_failed',
+      'docker_unhealthy',
     ]
     for (const code of required) {
       expect(ERROR_TEXTS[code], `${code} 缺少映射`).toBeTruthy()
@@ -51,6 +53,14 @@ describe('错误码中文映射', () => {
     expect(ERROR_TEXTS.still_busy).toBe('Runner 仍在执行任务，环境变量已写入，将在下次重启后生效')
     expect(errorText('still_busy')).toBe('Runner 仍在执行任务，环境变量已写入，将在下次重启后生效')
     expect(knownErrorText('still_busy')).not.toBe('')
+  })
+
+  it('docker_validate_failed / docker_unhealthy 映射为可读文案', () => {
+    expect(ERROR_TEXTS.docker_validate_failed).toBe('Docker 配置校验失败，未做任何修改')
+    expect(ERROR_TEXTS.docker_unhealthy).toBe('Docker 重启失败，已恢复原配置')
+    expect(errorText('docker_validate_failed')).toBe('Docker 配置校验失败，未做任何修改')
+    expect(errorText('docker_unhealthy')).toBe('Docker 重启失败，已恢复原配置')
+    expect(knownErrorText('docker_unhealthy')).not.toBe('')
   })
 
   it('未知 code 回退兜底文案，knownErrorText 返回空串供 API 层判断', () => {
@@ -87,6 +97,7 @@ describe('状态枚举中文映射', () => {
     expect(operationStatusLabel('partial')).toBe('部分成功')
     expect(actionLabel('restart')).toBe('重启')
     expect(actionLabel('env_apply')).toBe('注入环境变量')
+    expect(actionLabel('docker_apply')).toBe('Docker 配置')
     expect(actionLabel('reboot')).toBe('未知操作')
     expect(ACTION_LABELS.stop).toBe('停止')
     expect(vmStateLabel('shut off')).toBe('已关机')

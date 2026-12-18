@@ -53,6 +53,7 @@ export const ACTION_LABELS = {
   stop: '停止',
   restart: '重启',
   env_apply: '注入环境变量',
+  docker_apply: 'Docker 配置',
 }
 
 export const ERROR_TEXTS = {
@@ -71,6 +72,8 @@ export const ERROR_TEXTS = {
   github_api_failed: '获取 GitHub Runner 状态失败，请检查令牌权限',
   no_targets: '请先选择节点',
   still_busy: 'Runner 仍在执行任务，环境变量已写入，将在下次重启后生效',
+  docker_validate_failed: 'Docker 配置校验失败，未做任何修改',
+  docker_unhealthy: 'Docker 重启失败，已恢复原配置',
   // 前端 API 层自有的网络错误码，不属于后端契约
   network: '无法连接后端服务，请确认服务已启动',
 }

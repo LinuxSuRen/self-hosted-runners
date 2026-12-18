@@ -50,6 +50,12 @@ type Transport interface {
 	// WaitIdle blocks until the runner is idle or timeout expires. An expired
 	// wait returns apperr.StillBusy; the caller decides whether to restart.
 	WaitIdle(ctx context.Context, n *model.Node, timeout time.Duration) error
+	// ReadDockerConfig reads the Docker daemon/CLI/runner proxy layers, daemon
+	// info and /etc/docker/daemon.json. CLI auths are never read or returned.
+	ReadDockerConfig(ctx context.Context, n *model.Node) (model.DockerConfig, error)
+	// ApplyDockerConfig writes the requested layers (backing up first) and
+	// applies the configured restart policy.
+	ApplyDockerConfig(ctx context.Context, n *model.Node, change model.DockerChange) (model.DockerApplyResult, error)
 }
 
 // Discovery lists Runner VMs on the hypervisor host.

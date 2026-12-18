@@ -19,6 +19,9 @@ const mockRunnerVersion = "2.319.1"
 // mockJobDuration simulates how long a busy runner keeps running its job.
 const mockJobDuration = 2 * time.Second
 
+// mockDockerVersion is the Docker server version reported in mock mode.
+const mockDockerVersion = "29.1.3"
+
 // mockNodeState is the in-memory state of one simulated node.
 type mockNodeState struct {
 	serviceState  string
@@ -26,6 +29,18 @@ type mockNodeState struct {
 	runnerName    string
 	runnerVersion string
 	env           map[string]string
+
+	// Simulated Docker configuration.
+	dockerActive       bool
+	dockerVersion      string
+	dockerRunningCount int
+	daemonProxy        model.DockerProxy
+	cliProxy           model.DockerProxy
+	runnerProxy        model.DockerProxy
+	daemonJSON         string
+	// failDockerRestart lets tests simulate an unhealthy docker restart and
+	// therefore the rollback path.
+	failDockerRestart bool
 }
 
 // Mock is the in-memory transport used for development, demos and tests. It
@@ -68,6 +83,8 @@ func (m *Mock) initialState(n *model.Node) *mockNodeState {
 			"NO_PROXY":    "localhost,127.0.0.1,.local",
 			"EMPTY_ONE":   "",
 		},
+		dockerActive:  true,
+		dockerVersion: mockDockerVersion,
 	}
 	if state.serviceState == "" || state.serviceState == model.ServiceStateUnknown {
 		state.serviceState = model.ServiceStateActive

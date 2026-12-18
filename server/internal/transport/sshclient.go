@@ -58,6 +58,19 @@ func (e *remoteCommandError) Error() string {
 // Unwrap exposes the exit error.
 func (e *remoteCommandError) Unwrap() error { return e.err }
 
+// commandExitStatus extracts the remote exit status from a command error.
+func commandExitStatus(err error) (int, bool) {
+	var re *remoteCommandError
+	if !errors.As(err, &re) {
+		return 0, false
+	}
+	var exitErr *ssh.ExitError
+	if errors.As(re.err, &exitErr) {
+		return exitErr.ExitStatus(), true
+	}
+	return 0, false
+}
+
 // stderrOf extracts remote stderr from a command error.
 func stderrOf(err error) string {
 	var re *remoteCommandError

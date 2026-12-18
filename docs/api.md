@@ -423,3 +423,113 @@ data: {"summary": {...}}
 - 有至少一个 SSE 客户端连接时，服务端每 `status_refresh_interval`（默认 `30s`）
   自动探测全部启用节点并推送结果；没有客户端时不做后台探测。
 - 前端不要再用 `setInterval` 拉取 `/nodes`、`/summary`；保留手动刷新按钮。
+
+## 10. Docker 配置
+
+用于给 Runner 注入 Docker daemon 代理、Docker CLI 代理、Runner 任务环境代理，
+以及通用 `/etc/docker/daemon.json`（如 `registry-mirrors`、`insecure-registries`、`log-opts`）。
+
+### `GET /api/v1/nodes/:id/docker`
+
+```json
+{
+  "docker": {
+    "active": true,
+    "version": "29.1.3",
+    "running_containers": 0
+  },
+  "daemon_proxy": {
+    "http_proxy": "http://192.168.110.40:7890",
+    "https_proxy": "http://192.168.110.40:7890",
+    "no_proxy": "localhost,127.0.0.1,::1,192.168.0.0/16",
+    "path": "/etc/systemd/system/docker.service.d/http-proxy.conf"
+  },
+  "cli_proxy": {
+    "http_proxy": "http://192.168.110.40:7890",
+    "https_proxy": "http://192.168.110.40:7890",
+    "no_proxy": "localhost,127.0.0.1,::1,192.168.0.0/16",
+    "path": "/home/jushen/.docker/config.json"
+  },
+  "runner_proxy": {
+    "http_proxy": "http://192.168.110.40:7890",
+    "https_proxy": "http://192.168.110.40:7890",
+    "no_proxy": "localhost,127.0.0.1,::1,192.168.0.0/16",
+    "path": "/etc/systemd/system/actions.runner.robot-dispatch.gh-runner.service.d/proxy.conf"
+  },
+  "has_daemon_json": false,
+  "daemon_json": ""
+}
+```
+
+- 代理字段可能为空字符串，表示该层没有配置。
+- 只读取 `.docker/config.json` 的 `proxies`，**绝不读取/返回 `auths` 或其它敏感字段**。
+- `daemon_json` 为文件原文；不存在时 `has_daemon_json=false`、`daemon_json=""`。
+- 读取失败返回 `502` + 对应错误码。
+
+### `POST /api/v1/nodes/docker`
+
+```json
+{
+  "node_ids": [1, 2],
+  "daemon_proxy": {"http_proxy": "http://192.168.110.40:7890", "https_proxy": "http://192.168.110.40:7890", "no_proxy": "localhost,127.0.0.1,::1,192.168.0.0/16"},
+  "cli_proxy":    {"http_proxy": "http://192.168.110.40:7890", "https_proxy": "http://192.168.110.40:7890", "no_proxy": "localhost,127.0.0.1,::1,192.168.0.0/16"},
+  "runner_proxy": {"http_proxy": "http://192.168.110.40:7890", "https_proxy": "http://192.168.110.40:7890", "no_proxy": "localhost,127.0.0.1,::1,192.168.0.0/16"},
+  "daemon_json": "{\"registry-mirrors\":[\"https://mirror.example.com\"]}",
+  "restart_mode": "when_idle",
+  "wait_timeout_seconds": 1800
+}
+```
+
+校验：
+
+- `node_ids` 非空；至少提供一层配置（`daemon_proxy` / `cli_proxy` / `runner_proxy` / `daemon_json` 之一）。
+- 代理值必须匹配 `^https?://\S+$`，不允许 CR/LF；`no_proxy` 为逗号分隔列表，长度 ≤ 2048。
+- 某一层出现但三个代理值都为空：表示**移除该层代理**（daemon/runner 删除对应 drop-in 文件；CLI 删除 `proxies` 键）。
+- `daemon_json`：省略 = 不修改；空字符串 = 删除 `/etc/docker/daemon.json`；非空必须是合法 JSON 对象、≤ 64KB。
+- `restart_mode`：`none` | `when_idle` | `force`，默认 `when_idle`。
+- `wait_timeout_seconds`：默认 1800，范围 1–7200（仅 `when_idle` 使用）。
+
+行为（逐节点并发，单点失败不影响其他）：
+
+1. 读取并备份所有将修改的文件（`.bak.<UTC时间戳>`）。
+2. Docker daemon 代理写 `/etc/systemd/system/docker.service.d/http-proxy.conf`；
+   Runner 任务环境代理写 `actions.runner.*.service.d/proxy.conf`；
+   CLI 代理合并到 `~/.docker/config.json` 的 `proxies.default`（保留 `auths` 与其它字段，权限 0600）。
+3. `daemon.json` 非空时先执行 `dockerd --validate --config-file <临时文件>` 校验，失败则**不做任何修改**，
+   返回 `docker_validate_failed`。
+4. 需要重启时（daemon 或 runner 层有变更）：
+   - `none`：只写入，返回 `restart_required=true`；
+   - `when_idle`：等待 Runner 空闲后重启；
+   - `force`：立即重启（管理台需二次确认）。
+   Docker 重启流程：`systemctl daemon-reload` → `systemctl restart docker` → 最多等 30s 做
+   `systemctl is-active docker` + `docker info` 健康检查；
+   健康检查失败则恢复备份、再次 daemon-reload/重启，返回 `docker_unhealthy` 且 `rolled_back=true`。
+   Runner 环境层变更按同样策略重启 Runner 服务。
+5. 写一条审计 `docker_apply`，detail 包含修改的层、重启方式与成功/失败数，**不含代理凭据与 daemon.json 内容**。
+
+响应：
+
+```json
+{
+  "results": [
+    {
+      "node_id": 1,
+      "name": "gh-runner",
+      "ok": true,
+      "error_code": "",
+      "applied": {"daemon_proxy": true, "cli_proxy": true, "runner_proxy": false, "daemon_json": false},
+      "restarted": {"docker": true, "runner": false},
+      "restart_required": false,
+      "rolled_back": false,
+      "status": { "...": "最新节点状态" }
+    }
+  ]
+}
+```
+
+新增错误码：
+
+| code | 含义 | 前端兜底文案 |
+|---|---|---|
+| `docker_validate_failed` | daemon.json 校验失败 | Docker 配置校验失败，未做任何修改 |
+| `docker_unhealthy` | Docker 重启后不健康且已回滚 | Docker 重启失败，已恢复原配置 |

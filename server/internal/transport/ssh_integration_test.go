@@ -11,6 +11,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/subtle"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -89,6 +90,9 @@ func startTestSSHServerWithOptions(t *testing.T, opts testSSHServerOptions) *tes
 	writeExecutable(t, filepath.Join(fakeBin, "journalctl"), fakeJournalctlScript())
 	// A marker file controls whether a Runner.Worker process is "running".
 	writeExecutable(t, filepath.Join(fakeBin, "pgrep"), fakePgrepScript())
+	// Fake Docker CLI and daemon validator used by the Docker config tests.
+	writeExecutable(t, filepath.Join(fakeBin, "docker"), fakeDockerScript())
+	writeExecutable(t, filepath.Join(fakeBin, "dockerd"), fakeDockerdScript())
 
 	clientKeyPath, clientSigner := writeClientKey(t, root)
 	hostSigner := newSigner(t)
@@ -260,6 +264,7 @@ func runTestCommand(channel ssh.Channel, command, root, fakeBin, actionsLog stri
 		"TMPDIR="+root,
 		"RUNNERDECK_TEST_ACTIONS_LOG="+actionsLog,
 		"RUNNERDECK_TEST_WORKER_MARKER="+filepath.Join(root, "worker.marker"),
+		"RUNNERDECK_TEST_DOCKER_UNHEALTHY="+filepath.Join(root, "docker-unhealthy.marker"),
 	)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -290,6 +295,12 @@ case "$1" in
     echo active
     echo running
     ;;
+  is-active)
+    echo active
+    ;;
+  daemon-reload)
+    echo "$@" >> "$RUNNERDECK_TEST_ACTIONS_LOG"
+    ;;
   start|stop|restart)
     echo "$@" >> "$RUNNERDECK_TEST_ACTIONS_LOG"
     ;;
@@ -306,6 +317,51 @@ if [ -f "$RUNNERDECK_TEST_WORKER_MARKER" ]; then
   exit 0
 fi
 exit 1
+`
+}
+
+// fakeDockerScript returns a Docker CLI stand-in with a controllable health
+// check (docker info fails while the unhealthy marker exists).
+func fakeDockerScript() string {
+	return `#!/bin/sh
+case "$1" in
+  version)
+    echo "29.1.3"
+    ;;
+  ps)
+    echo "container-1"
+    echo "container-2"
+    ;;
+  info)
+    if [ -f "$RUNNERDECK_TEST_DOCKER_UNHEALTHY" ]; then
+      echo "docker daemon is not responding" >&2
+      exit 1
+    fi
+    ;;
+esac
+exit 0
+`
+}
+
+// fakeDockerdScript validates daemon.json: a file containing INVALID_MARKER
+// fails validation, everything else passes.
+func fakeDockerdScript() string {
+	return `#!/bin/sh
+config=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --config-file)
+      config="$2"
+      shift
+      ;;
+  esac
+  shift
+done
+if [ -n "$config" ] && grep -q "INVALID_MARKER" "$config" 2>/dev/null; then
+  echo "invalid daemon configuration" >&2
+  exit 1
+fi
+exit 0
 `
 }
 
@@ -864,5 +920,208 @@ func TestSSHTransportThroughJumpHost(t *testing.T) {
 	}, discardLogger())
 	if _, err := wrongHostKeyTransport.Probe(ctx, node); !apperr.Is(err, apperr.CodeSSHUnreachable) {
 		t.Fatalf("expected ssh_unreachable for a target host key mismatch, got %v", err)
+	}
+}
+
+// TestSSHDockerConfigAgainstInProcessServer exercises Docker config read/write
+// over the real SSH transport: drop-in files, CLI config merge that preserves
+// auths, daemon.json validation, backups and the restart policy.
+func TestSSHDockerConfigAgainstInProcessServer(t *testing.T) {
+	server := startTestSSHServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	systemdDir := filepath.Join(server.root, "etc", "systemd", "system")
+	daemonJSONPath := filepath.Join(server.root, "etc", "docker", "daemon.json")
+	daemonProxyPath := filepath.Join(systemdDir, "docker.service.d", "http-proxy.conf")
+	runnerProxyPath := filepath.Join(systemdDir, testServiceUnit+".service.d", "proxy.conf")
+	cliPath := filepath.Join(server.root, ".docker", "config.json")
+
+	const cliAuth = "c2VjcmV0LXRva2Vu"
+	writeTestFile(t, cliPath,
+		`{"auths":{"registry.example.com":{"auth":"`+cliAuth+`"}},"credsStore":"desktop"}`, 0o600)
+	writeTestFile(t, daemonProxyPath,
+		"[Service]\nEnvironment=\"HTTP_PROXY=http://old:7890\"\n", 0o644)
+	writeTestFile(t, runnerProxyPath,
+		"[Service]\nEnvironment=\"NO_PROXY=old\"\n", 0o644)
+	writeTestFile(t, daemonJSONPath, `{"log-opts":{"max-size":"10m"}}`+"\n", 0o644)
+
+	node := &model.Node{
+		ID:          1,
+		Name:        "gh-runner-docker",
+		Address:     "127.0.0.1",
+		SSHPort:     server.port,
+		SSHUser:     "tester",
+		RunnerDir:   filepath.Join(server.root, "actions-runner"),
+		ServiceName: testServiceUnit,
+		Enabled:     true,
+	}
+	sshTransport := transport.NewSSH(config.SSHDefaults{
+		User:                  "tester",
+		Port:                  22,
+		KeyPath:               server.clientKeyPath,
+		InsecureIgnoreHostKey: true,
+	}, discardLogger())
+	sshTransport.SetDockerPaths(transport.DockerPaths{
+		SystemdDir:     systemdDir,
+		DaemonJSONPath: daemonJSONPath,
+		TempDir:        filepath.Join(server.root, "tmp"),
+	})
+
+	// 1. Read the existing configuration.
+	initial, err := sshTransport.ReadDockerConfig(ctx, node)
+	if err != nil {
+		t.Fatalf("read docker config: %v", err)
+	}
+	if !initial.Docker.Active || initial.Docker.Version != "29.1.3" || initial.Docker.RunningContainers != 2 {
+		t.Fatalf("docker info = %+v", initial.Docker)
+	}
+	if initial.DaemonProxy.HTTPProxy != "http://old:7890" || initial.DaemonProxy.Path != daemonProxyPath {
+		t.Fatalf("daemon proxy = %+v", initial.DaemonProxy)
+	}
+	if initial.RunnerProxy.NoProxy != "old" || initial.RunnerProxy.Path != runnerProxyPath {
+		t.Fatalf("runner proxy = %+v", initial.RunnerProxy)
+	}
+	if initial.CLIProxy.Path != cliPath || !initial.CLIProxy.Empty() {
+		t.Fatalf("cli proxy = %+v", initial.CLIProxy)
+	}
+	if !initial.HasDaemonJSON || !strings.Contains(initial.DaemonJSON, "log-opts") {
+		t.Fatalf("daemon json = %+v", initial)
+	}
+	encoded, err := json.Marshal(initial)
+	if err != nil {
+		t.Fatalf("marshal docker config: %v", err)
+	}
+	if strings.Contains(string(encoded), cliAuth) {
+		t.Fatalf("auths leaked into the docker config response: %s", encoded)
+	}
+
+	// 2. Apply all layers with force restart.
+	daemonProxy := model.DockerProxy{
+		HTTPProxy:  "http://192.168.110.40:7890",
+		HTTPSProxy: "http://192.168.110.40:7890",
+		NoProxy:    "localhost,127.0.0.1",
+	}
+	cliProxy := model.DockerProxy{HTTPProxy: "http://192.168.110.40:7890", NoProxy: "localhost"}
+	runnerProxy := model.DockerProxy{HTTPSProxy: "http://192.168.110.40:7890"}
+	daemonJSON := `{"registry-mirrors":["https://mirror.example.com"]}`
+	result, err := sshTransport.ApplyDockerConfig(ctx, node, model.DockerChange{
+		DaemonProxy: &daemonProxy,
+		CLIProxy:    &cliProxy,
+		RunnerProxy: &runnerProxy,
+		DaemonJSON:  &daemonJSON,
+		RestartMode: model.DockerRestartForce,
+	})
+	if err != nil {
+		t.Fatalf("apply docker config: %v", err)
+	}
+	if !result.Applied.DaemonProxy || !result.Applied.CLIProxy || !result.Applied.RunnerProxy || !result.Applied.DaemonJSON {
+		t.Fatalf("applied flags = %+v", result.Applied)
+	}
+	if !result.Restarted.Docker || !result.Restarted.Runner || result.RestartRequired || result.RolledBack {
+		t.Fatalf("restart flags = %+v", result)
+	}
+
+	daemonContent := readTestFile(t, daemonProxyPath)
+	if !strings.Contains(daemonContent, `Environment="HTTP_PROXY=http://192.168.110.40:7890"`) {
+		t.Fatalf("daemon proxy file = %q", daemonContent)
+	}
+	runnerContent := readTestFile(t, runnerProxyPath)
+	if !strings.Contains(runnerContent, `Environment="HTTPS_PROXY=http://192.168.110.40:7890"`) {
+		t.Fatalf("runner proxy file = %q", runnerContent)
+	}
+	cliContent := readTestFile(t, cliPath)
+	if !strings.Contains(cliContent, cliAuth) || !strings.Contains(cliContent, "auths") {
+		t.Fatalf("CLI auths were lost: %s", cliContent)
+	}
+	if !strings.Contains(cliContent, "httpProxy") {
+		t.Fatalf("CLI proxies were not written: %s", cliContent)
+	}
+	if info, statErr := os.Stat(cliPath); statErr != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("CLI config mode = %v (err %v)", info.Mode().Perm(), statErr)
+	}
+	if content := readTestFile(t, daemonJSONPath); !strings.Contains(content, "mirror.example.com") {
+		t.Fatalf("daemon.json = %q", content)
+	}
+	for _, target := range []string{daemonProxyPath, runnerProxyPath, cliPath, daemonJSONPath} {
+		backups, globErr := filepath.Glob(target + ".bak.*")
+		if globErr != nil {
+			t.Fatalf("glob backups: %v", globErr)
+		}
+		if len(backups) != 1 {
+			t.Fatalf("expected one backup for %s, got %d", target, len(backups))
+		}
+	}
+	actions := readTestFile(t, server.actionsLog)
+	if !strings.Contains(actions, "daemon-reload") || !strings.Contains(actions, "restart docker") {
+		t.Fatalf("docker restart was not executed: %q", actions)
+	}
+	if !strings.Contains(actions, "restart "+testServiceUnit) {
+		t.Fatalf("runner service restart was not executed: %q", actions)
+	}
+
+	readBack, err := sshTransport.ReadDockerConfig(ctx, node)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if readBack.CLIProxy.HTTPProxy != "http://192.168.110.40:7890" || readBack.CLIProxy.NoProxy != "localhost" {
+		t.Fatalf("CLI proxy read-back = %+v", readBack.CLIProxy)
+	}
+
+	// 3. restart_mode=none only writes and reports restart_required.
+	otherProxy := model.DockerProxy{HTTPProxy: "http://192.168.110.41:7890"}
+	restartCountBefore := strings.Count(readTestFile(t, server.actionsLog), "restart docker")
+	result, err = sshTransport.ApplyDockerConfig(ctx, node, model.DockerChange{
+		DaemonProxy: &otherProxy,
+		RestartMode: model.DockerRestartNone,
+	})
+	if err != nil {
+		t.Fatalf("apply none: %v", err)
+	}
+	if !result.RestartRequired || result.Restarted.Docker || result.Restarted.Runner {
+		t.Fatalf("none restart result = %+v", result)
+	}
+	restartCountAfter := strings.Count(readTestFile(t, server.actionsLog), "restart docker")
+	if restartCountAfter != restartCountBefore {
+		t.Fatalf("docker restarted despite restart_mode=none: %d -> %d", restartCountBefore, restartCountAfter)
+	}
+
+	// 4. Validation failure writes nothing.
+	badJSON := `{"registry-mirrors":["INVALID_MARKER"]}`
+	daemonBefore := readTestFile(t, daemonProxyPath)
+	daemonJSONBefore := readTestFile(t, daemonJSONPath)
+	_, err = sshTransport.ApplyDockerConfig(ctx, node, model.DockerChange{
+		DaemonProxy: &daemonProxy,
+		DaemonJSON:  &badJSON,
+		RestartMode: model.DockerRestartNone,
+	})
+	if !apperr.Is(err, apperr.CodeDockerValidateFailed) {
+		t.Fatalf("expected docker_validate_failed, got %v", err)
+	}
+	if readTestFile(t, daemonProxyPath) != daemonBefore {
+		t.Fatal("daemon proxy was modified although validation failed")
+	}
+	if readTestFile(t, daemonJSONPath) != daemonJSONBefore {
+		t.Fatal("daemon.json was modified although validation failed")
+	}
+
+	// 5. Clearing the CLI layer removes proxies but keeps auths.
+	empty := model.DockerProxy{}
+	result, err = sshTransport.ApplyDockerConfig(ctx, node, model.DockerChange{
+		CLIProxy:    &empty,
+		RestartMode: model.DockerRestartNone,
+	})
+	if err != nil {
+		t.Fatalf("clear CLI proxy: %v", err)
+	}
+	if !result.Applied.CLIProxy || result.RestartRequired || result.Restarted.Docker || result.Restarted.Runner {
+		t.Fatalf("clear result = %+v", result)
+	}
+	cliContent = readTestFile(t, cliPath)
+	if strings.Contains(cliContent, "proxies") {
+		t.Fatalf("proxies key should be removed: %s", cliContent)
+	}
+	if !strings.Contains(cliContent, cliAuth) {
+		t.Fatalf("auths were lost while clearing CLI proxies: %s", cliContent)
 	}
 }

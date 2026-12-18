@@ -16,6 +16,7 @@
       <el-button size="small" :icon="VideoPause" :disabled="batchDisabled" @click="$emit('batch', 'stop')">停止</el-button>
       <el-button size="small" :icon="RefreshRight" :disabled="batchDisabled" @click="$emit('batch', 'restart')">重启</el-button>
       <el-button size="small" :icon="SetUp" :disabled="batchDisabled" @click="$emit('env')">注入环境变量</el-button>
+      <el-button size="small" :icon="Box" :disabled="batchDisabled" @click="$emit('docker')">Docker 配置</el-button>
       <el-button size="small" type="primary" :icon="Plus" @click="$emit('add')">添加节点</el-button>
       <el-button size="small" :icon="Search" @click="$emit('discover')">发现虚拟机</el-button>
     </div>
@@ -24,7 +25,7 @@
 
 <script setup>
 import { computed } from 'vue'
-import { Plus, Refresh, RefreshRight, Search, SetUp, VideoPause, VideoPlay } from '@element-plus/icons-vue'
+import { Box, Plus, Refresh, RefreshRight, Search, SetUp, VideoPause, VideoPlay } from '@element-plus/icons-vue'
 
 const props = defineProps({
   selectedCount: { type: Number, default: 0 },
@@ -32,7 +33,7 @@ const props = defineProps({
   refreshing: { type: Boolean, default: false },
 })
 
-defineEmits(['select-all', 'clear', 'refresh', 'batch', 'env', 'add', 'discover'])
+defineEmits(['select-all', 'clear', 'refresh', 'batch', 'env', 'docker', 'add', 'discover'])
 
 const batchDisabled = computed(() => props.selectedCount === 0)
 </script>
